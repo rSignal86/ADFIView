@@ -39,6 +39,10 @@ It is designed to make it quick and comfortable to locate a particular contact o
 - Just a web browser (works offline after the page has loaded once)
 - Uses SheetJS library from CDN for spreadsheet exports
 
+### ScreenShots
+![Image alt](https://github.com/rSignal86/ADFIView/blob/main/screenshots/BeforeView.png)
+![Image alt](https://github.com/rSignal86/ADFIView/blob/main/screenshots/AfterView.png)
+
 Created for radio amateurs who want a fast, visual way to browse their log without heavy logging software.
 
 73!  
