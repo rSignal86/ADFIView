@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ADIView – ADIF QSO Viewer & Exporter</title>
+
+    <!-- SheetJS for XLSX, XLS, ODS export -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+
+    <style>
+        :root {
+            --bg-color: #ffffff;
+            --text-color: #000000;
+            --table-header-bg: #f2f2f2;
+            --table-border: #ddd;
+            --status-color: #006600;
+            --row-selected: #d0e8ff;
+        }
+
+        body.dark-mode {
+            --bg-color: #1e1e1e;
+            --text-color: #e0e0e0;
+            --table-header-bg: #333333;
+            --table-border: #444444;
+            --status-color: #55ff55;
+            --row-selected: #004080;
+        }
+
+        body {
+            font-family: Arial, Helvetica, sans-serif;
+            margin: 20px;
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            transition: background-color 0.3s, color 0.3s;
+        }
+
+        h1 { margin-bottom: 0.6em; }
+
+        #controls {
+            margin-bottom: 1.5em;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: center;
+        }
+
+        select, button, input[type="file"] {
+            padding: 8px 12px;
+            font-size: 14px;
+        }
+
+        button {
+            min-width: 140px;
+        }
+
+        #table-container {
+            max-height: 70vh;
+            overflow-y: auto;
+            overflow-x: auto;
+            border: 1px solid var(--table-border);
+            border-radius: 4px;
+        }
+
+        table {
+            border-collapse: collapse;
+            width: max-content;
+            min-width: 100%;
+        }
+
+        th, td {
+            border: 1px solid var(--table-border);
+            padding: 8px 10px;
+            text-align: left;
+            white-space: nowrap;
+        }
+
+        th {
+            background-color: var(--table-header-bg);
+            position: sticky;
+            top: 0;
+            z-index: 10;
+        }
+
+        tr.selected td {
+            background-color: var(--row-selected) !important;
+            font-weight: 600;
+        }
+
+        #status { color: var(--status-color); margin-top: 10px; font-weight: bold; }
+        #error { color: #ff4444; margin-top: 10px; }
+    </style>
+</head>
+<body>
+
+    <h1>ADIView – ADIF QSO Viewer & Exporter</h1>
+
+    <div id="controls">
+        <input type="file" id="adifFileInput" accept=".adi,.adif" />
+
+        <button id="toggleDarkMode">Toggle Dark Mode</button>
+
+        <div id="export-section" style="display: none;">
+            <button id="exportXlsxBtn">Export XLSX</button>
+            <button id="exportXlsBtn">Export XLS</button>
+            <button id="exportOdsBtn">Export ODS</button>
+            <button id="exportCsvBtn">Export CSV</button>
+            <button id="exportTxtBtn">Export TXT</button>
+        </div>
+
+        <label for="sortSelect">Sort by:</label>
+        <select id="sortSelect">
+            <option value="datetime-desc">Date/time (newest first)</option>
+            <option value="datetime-asc">Date/time (oldest first)</option>
+            <option value="mode">Mode</option>
+            <option value="country">Country</option>
+            <option value="call">Call</option>
+        </select>
+    </div>
+
+    <div id="table-container"></div>
+
+    <div id="status"></div>
+    <div id="error"></div>
+
+    <script>
+        // ======================
+        // Global State
+        // ======================
+        let currentQsos = [];
+        let currentFields = [];
+        let selectedRow = null;
+
+        // ======================
+        // Initialization
+        // ======================
+        document.getElementById("toggleDarkMode").addEventListener("click", () => {
+            document.body.classList.toggle("dark-mode");
+            localStorage.setItem("darkMode", document.body.classList.contains("dark-mode"));
+        });
+
+        if (localStorage.getItem("darkMode") === "true") {
+            document.body.classList.add("dark-mode");
+        }
+
+        document.getElementById("adifFileInput").addEventListener("change", handleFileUpload);
+        document.getElementById("sortSelect").addEventListener("change", updateSorting);
+
+        // ======================
+        // Core Functions
+        // ======================
+        function handleFileUpload(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                try {
+                    currentQsos = parseAdifContent(e.target.result);
+                    currentFields = getOrderedFields(currentQsos);
+                    updateSorting();
+
+                    document.getElementById("export-section").style.display = "flex";
+                    document.getElementById("status").textContent = `Loaded ${currentQsos.length} QSOs successfully.`;
+                    document.getElementById("error").textContent = "";
+                } catch (err) {
+                    document.getElementById("error").textContent = `Error: ${err.message}`;
+                }
+            };
+            reader.readAsText(file);
+        }
+
+        function updateSorting() {
+            if (currentQsos.length === 0) return;
+            const sortType = document.getElementById("sortSelect").value;
+            const sorted = sortQsos(currentQsos, sortType);
+            renderTable(sorted, currentFields);
+            selectedRow = null;
+        }
+
+        function parseAdifContent(content) {
+            const body = content.toUpperCase().split("<EOH>")[1] || content;
+            const records = body.split(/<EOR>/i).map(r => r.trim()).filter(r => r);
+            const qsos = [];
+            const fieldRegex = /<(\w+):(\d+)(?::\w+)?>([^<]+)/gi;
+
+            records.forEach(record => {
+                const qso = {};
+                let match;
+                while ((match = fieldRegex.exec(record)) !== null) {
+                    const field = match[1].toLowerCase();
+                    const len = parseInt(match[2]);
+                    qso[field] = match[3].trim().substring(0, len);
+                }
+                if (Object.keys(qso).length > 0) qsos.push(qso);
+            });
+            return qsos;
+        }
+
+        function getOrderedFields(qsos) {
+            const allFields = new Set();
+            qsos.forEach(q => Object.keys(q).forEach(f => allFields.add(f)));
+
+            const priority = [
+                "qso_date", "time_on", "call", "rst_sent", "rst_rcvd",
+                "mode", "band", "freq", "country", "gridsquare",
+                "name", "comment", "qth"
+            ];
+
+            return [
+                ...priority.filter(f => allFields.has(f)),
+                ...[...allFields].filter(f => !priority.includes(f)).sort()
+            ];
+        }
+
+        function sortQsos(qsos, sortType) {
+            return [...qsos].sort((a, b) => {
+                if (sortType === "datetime-desc") return getSortableDateTime(b).localeCompare(getSortableDateTime(a));
+                if (sortType === "datetime-asc") return getSortableDateTime(a).localeCompare(getSortableDateTime(b));
+
+                let valA = "", valB = "";
+                switch (sortType) {
+                    case "mode":    valA = (a.mode || "").toLowerCase(); valB = (b.mode || "").toLowerCase(); break;
+                    case "country": valA = (a.country || "").toLowerCase(); valB = (b.country || "").toLowerCase(); break;
+                    case "call":    valA = (a.call || "").toLowerCase(); valB = (b.call || "").toLowerCase(); break;
+                }
+                return valA.localeCompare(valB);
+            });
+        }
+
+        function getSortableDateTime(qso) {
+            const date = qso.qso_date || "19000101";
+            let time = (qso.time_on || "000000").padStart(6, "0");
+            if (date.length !== 8 || !/^\d{8}$/.test(date)) return "1900-01-01T00:00:00";
+            return `${date.slice(0,4)}-${date.slice(4,6)}-${date.slice(6,8)}T${time.slice(0,2)}:${time.slice(2,4)}:${time.slice(4,6)}`;
+        }
+
+        function renderTable(qsos, fields) {
+            const container = document.getElementById("table-container");
+            container.innerHTML = "";
+
+            const table = document.createElement("table");
+            const thead = document.createElement("thead");
+            const tr = document.createElement("tr");
+
+            fields.forEach(field => {
+                const th = document.createElement("th");
+                th.textContent = field.toUpperCase();
+                tr.appendChild(th);
+            });
+            thead.appendChild(tr);
+            table.appendChild(thead);
+
+            const tbody = document.createElement("tbody");
+            qsos.forEach(qso => {
+                const row = document.createElement("tr");
+                row.style.cursor = "pointer";
+
+                row.addEventListener("click", () => {
+                    if (selectedRow) selectedRow.classList.remove("selected");
+                    row.classList.add("selected");
+                    selectedRow = row;
+                });
+
+                fields.forEach(field => {
+                    const td = document.createElement("td");
+                    td.textContent = qso[field] || "";
+                    row.appendChild(td);
+                });
+                tbody.appendChild(row);
+            });
+            table.appendChild(tbody);
+            container.appendChild(table);
+        }
+
+        // ======================
+        // Export Functions
+        // ======================
+        document.getElementById("exportXlsxBtn").onclick = () => exportExcel("xlsx");
+        document.getElementById("exportXlsBtn").onclick = () => exportExcel("xls");
+        document.getElementById("exportOdsBtn").onclick = () => exportExcel("ods");
+        document.getElementById("exportCsvBtn").onclick = () => exportTable("csv");
+        document.getElementById("exportTxtBtn").onclick = () => exportTable("txt");
+
+        /**
+         * Exports to Excel formats using SheetJS
+         * @param {string} format - 'xlsx', 'xls' or 'ods'
+         */
+        function exportExcel(format) {
+            if (currentQsos.length === 0) return alert("No data to export");
+
+            const headers = currentFields.map(f => f.toUpperCase());
+            const data = [headers];
+
+            currentQsos.forEach(qso => {
+                const row = currentFields.map(field => qso[field] || "");
+                data.push(row);
+            });
+
+            const ws = XLSX.utils.aoa_to_sheet(data);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, "QSOs");
+
+            let filename = `ADIView_QSOs.${format}`;
+            XLSX.writeFile(wb, filename, { bookType: format });
+        }
+
+        function exportTable(format) {
+            const table = document.querySelector("table");
+            if (!table) return alert("No table to export");
+
+            const rows = Array.from(table.querySelectorAll("tr"));
+            let content = "";
+
+            if (format === "csv") {
+                content = rows.map(row =>
+                    Array.from(row.children)
+                        .map(cell => `"${cell.textContent.replace(/"/g, '""')}"`)
+                        .join(",")
+                ).join("\n");
+                downloadFile(content, "ADIView_export.csv", "text/csv");
+            } else {
+                content = rows.map(row =>
+                    Array.from(row.children).map(cell => cell.textContent).join("\t")
+                ).join("\n");
+                downloadFile(content, "ADIView_export.txt", "text/plain");
+            }
+        }
+
+        function downloadFile(content, filename, type) {
+            const blob = new Blob([content], { type });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = filename;
+            a.click();
+            URL.revokeObjectURL(url);
+        }
+    </script>
+</body>
+</html>
